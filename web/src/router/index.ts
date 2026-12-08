@@ -5,6 +5,7 @@ import RequestDetailView from "@/views/RequestDetailView.vue";
 import SqlDetailView from "@/views/SqlDetailView.vue";
 import GraphQLExplorerView from "@/views/GraphQLExplorerView.vue";
 import SettingsView from "@/views/SettingsView.vue";
+import OpenAPIView from "@/views/OpenAPIView.vue";
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -37,6 +38,11 @@ const router = createRouter({
       path: "/graphql-explorer",
       name: "graphql-explorer",
       component: GraphQLExplorerView,
+    },
+    {
+      path: "/openapi",
+      name: "openapi",
+      component: OpenAPIView,
     },
     {
       path: "/settings",

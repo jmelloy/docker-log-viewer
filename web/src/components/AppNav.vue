@@ -5,6 +5,7 @@
     <router-link to="/graphql-explorer" :class="{ active: activePage === 'graphql-explorer' }">
       GraphQL Explorer
     </router-link>
+    <router-link to="/openapi" :class="{ active: activePage === 'openapi' }"> OpenAPI Prompts </router-link>
     <router-link to="/settings" :class="{ active: activePage === 'settings' }"> Settings </router-link>
   </nav>
 </template>

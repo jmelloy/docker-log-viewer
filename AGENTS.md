@@ -28,6 +28,9 @@ go build -o compare cmd/compare/main.go
 
 # Run tests
 go test ./...
+
+# Frontend tests (node --test utils + Vitest component specs)
+cd web && npm test
 ```
 
 ## Architecture
@@ -51,6 +54,9 @@ go test ./...
   - SQL analyzer panel
   - PEV2-powered EXPLAIN visualization
   - Template-based rendering (no manual DOM manipulation)
+  - OpenAPI Prompts page (`/openapi`): upload/paste a spec, browse endpoints,
+    copy generated sample prompts, and try requests (`src/views/OpenAPIView.vue`,
+    `src/components/openapi/`, built on `src/utils/openapi.ts`)
 
 ## Key Features
 
