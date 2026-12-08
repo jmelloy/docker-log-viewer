@@ -43,6 +43,8 @@ cd web && npm test
 - **pkg/logs**: Docker client integration and log parsing
   - `docker.go`: Docker API, container monitoring, log streaming
   - `parser.go`: Log format parsing (key=value, JSON, structured)
+- **pkg/openapi**: OpenAPI 3.x / Swagger 2.0 (JSON or YAML) parsing, sample prompt
+  generation and executable request building (Go port of `web/src/utils/openapi.ts`)
 - **pkg/sqlexplain**: PostgreSQL EXPLAIN functionality
   - `explain.go`: Database connection, query execution, variable substitution
 
@@ -92,7 +94,22 @@ Auto-activates when filtering by trace/request/span:
 - PostgreSQL EXPLAIN plans with PEV2 visualization (requires DATABASE_URL)
 - Interactive execution plan tree with cost analysis
 
-### 5. Log Details Modal
+### 5. OpenAPI → /api/requests pipeline
+Specs are stored in `openapi_specs`; `requests` and `sample_requests` carry `method`,
+`openapi_spec_id`, `openapi_operation` and `sample_prompt`.
+- `POST /api/requests/openapi/parse` – parse without storing (endpoints + prompts)
+- `GET|POST /api/requests/openapi/specs` – list / upload (JSON envelope
+  `{name, spec, serverId|url}`, raw JSON/YAML body, or multipart `file`)
+- `GET|PUT|DELETE /api/requests/openapi/specs/{id}` – detail (endpoints + prompts), update, delete
+- `POST /api/requests/openapi/specs/{id}/generate` – `{operation | method+path, pathParams, query,
+  headers, body, includeOptional, serverId, save, name, execute, sync}`; the returned `request`
+  is a ready-to-send `POST /api/requests` body
+- `GET /api/requests/openapi/specs/{id}/requests` – executions and saved samples from a spec
+- `PUT /api/requests/{id}/openapi` – link/unlink an execution to an operation
+- `POST /api/requests` accepts `method` (default POST; `requestData` optional when a method
+  or OpenAPI spec is given) plus `openapiSpecId`, `openapiOperation`, `samplePrompt`
+
+### 6. Log Details Modal
 - Click any log to view full details
 - ANSI colors converted to HTML
 - Parsed fields

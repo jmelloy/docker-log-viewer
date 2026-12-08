@@ -1,6 +1,8 @@
 package httputil
 
 import (
+	"io"
+	"net/http"
 	"testing"
 )
 
@@ -65,5 +67,32 @@ func TestContainsErrorsKey(t *testing.T) {
 				t.Errorf("Expected hasErrors=%v, got %v", tt.expected, hasErrors)
 			}
 		})
+	}
+}
+
+func TestMakeHTTPRequestWithMethod(t *testing.T) {
+	var gotMethod, gotContentType, gotBody string
+	server := newReachableServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotContentType = r.Header.Get("Content-Type")
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+
+	status, _, _, err := MakeHTTPRequestWithMethod("get", server.URL, nil, "rid", "", "", "")
+	if err != nil || status != http.StatusAccepted || gotMethod != "GET" || gotContentType != "" || gotBody != "" {
+		t.Fatalf("GET: status=%d err=%v method=%s ct=%q body=%q", status, err, gotMethod, gotContentType, gotBody)
+	}
+	_, _, _, err = MakeHTTPRequestWithMethod("PATCH", server.URL, []byte("a=b"), "rid", "", "", "", map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if err != nil || gotMethod != "PATCH" || gotContentType != "application/x-www-form-urlencoded" || gotBody != "a=b" {
+		t.Fatalf("PATCH: err=%v method=%s ct=%q body=%q", err, gotMethod, gotContentType, gotBody)
+	}
+	_, _, _, err = MakeHTTPRequest(server.URL, []byte("{}"), "rid", "", "", "")
+	if err != nil || gotMethod != "POST" || gotContentType != "application/json" {
+		t.Fatalf("legacy POST: err=%v method=%s ct=%q", err, gotMethod, gotContentType)
+	}
+	if _, _, _, err := MakeHTTPRequestWithMethod("CONNECT", server.URL, nil, "rid", "", "", ""); err == nil {
+		t.Fatal("expected unsupported method error")
 	}
 }

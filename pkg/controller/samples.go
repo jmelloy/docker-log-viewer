@@ -73,6 +73,11 @@ func (c *Controller) saveSampleQuery(w http.ResponseWriter, r *http.Request, upd
 		BearerToken string            `json:"bearerToken,omitempty"`
 		DevID       string            `json:"devId,omitempty"`
 		RequestData string            `json:"requestData"`
+		// OpenAPI linkage (normally set by /api/requests/openapi/specs/{id}/generate).
+		Method           string `json:"method,omitempty"`
+		OpenAPISpecID    *uint  `json:"openapiSpecId,omitempty"`
+		OpenAPIOperation string `json:"openapiOperation,omitempty"`
+		SamplePrompt     string `json:"samplePrompt,omitempty"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -83,6 +88,26 @@ func (c *Controller) saveSampleQuery(w http.ResponseWriter, r *http.Request, upd
 	if err := httputil.ValidateHeaders(input.Headers); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+
+	if input.Method != "" {
+		method, err := httputil.NormalizeMethod(input.Method)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		input.Method = method
+	}
+	if input.OpenAPISpecID != nil {
+		spec, err := c.store.GetOpenAPISpec(int64(*input.OpenAPISpecID))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if spec == nil {
+			http.Error(w, "OpenAPI spec not found", http.StatusNotFound)
+			return
+		}
 	}
 
 	var serverID *uint
@@ -111,6 +136,11 @@ func (c *Controller) saveSampleQuery(w http.ResponseWriter, r *http.Request, upd
 		URLOverride: input.URLOverride,
 		ServerID:    serverID,
 		RequestData: input.RequestData,
+
+		Method:           input.Method,
+		OpenAPISpecID:    input.OpenAPISpecID,
+		OpenAPIOperation: input.OpenAPIOperation,
+		SamplePrompt:     input.SamplePrompt,
 	}
 
 	var err error

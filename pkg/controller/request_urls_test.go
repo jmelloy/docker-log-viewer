@@ -21,7 +21,7 @@ func TestRequestURLs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	target := newReachableServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, r.URL.RequestURI())
 	}))
 	defer target.Close()
