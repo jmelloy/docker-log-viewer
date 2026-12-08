@@ -288,23 +288,12 @@
       </aside>
 
       <main class="log-viewer">
-        <div ref="logsContainer" class="logs">
-          <div v-for="(log, index) in filteredLogs" :key="index" class="log-line" @click="openLogDetails(log)">
-            <span class="log-container" :title="log.timestamp">{{ getShortContainerName(log.containerId) }}</span>
-            <span v-if="log.entry?.timestamp" class="log-timestamp">{{ formatTimestamp(log.entry.timestamp) }}</span>
-            <span v-if="log.entry?.level" class="log-level" :class="log.entry.level">{{ log.entry.level }}</span>
-            <span v-if="log.entry?.file" class="log-file">{{ log.entry.file }}</span>
-            <span v-if="log.entry?.message" class="log-message">{{ log.entry.message }}</span>
-            <span v-for="([key, value], idx) in Object.entries(log.entry?.fields || {})" :key="idx" class="log-field">
-              <span class="log-field-key">{{ key }}</span
-              >=<span
-                :class="{ 'log-field-value': !isJsonField(value) }"
-                @click.stop="!isJsonField(value) && setTraceFilter(key, value, $event)"
-                >{{ formatFieldValue(key, value) }}</span
-              >
-            </span>
-          </div>
-        </div>
+        <VirtualLogList
+          :logs="logs"
+          :container-names="shortContainerNames"
+          @select="openLogDetails"
+          @trace-filter="setTraceFilter"
+        />
       </main>
     </div>
   </div>
@@ -664,6 +653,7 @@ import {
   applySyntaxHighlighting,
 } from "@/utils/ui-utils";
 import ExplainPlanFormatter from "@/components/ExplainPlanFormatter.vue";
+import VirtualLogList from "@/components/VirtualLogList.vue";
 import type {
   Container,
   LogMessage,
@@ -684,6 +674,7 @@ import type {
 export default defineComponent({
   components: {
     ExplainPlanFormatter,
+    VirtualLogList,
   },
   data() {
     // Load persisted container state from localStorage (by name, not ID)
@@ -754,8 +745,10 @@ export default defineComponent({
   },
 
   computed: {
-    filteredLogs() {
-      return this.logs;
+    shortContainerNames(): Record<string, string> {
+      return Object.fromEntries(
+        this.containers.map((container) => [container.ID, this.getShortContainerName(container.ID)])
+      );
     },
 
     containersByProject() {
@@ -792,7 +785,7 @@ export default defineComponent({
     },
 
     logCountText() {
-      return `${this.filteredLogs.length} logs`;
+      return `${this.logs.length} logs`;
     },
   },
 
@@ -935,7 +928,6 @@ export default defineComponent({
       try {
         const logs = await API.get<LogMessage[]>("/api/logs");
         this.logs = logs;
-        this.$nextTick(() => this.scrollToBottom());
       } catch (error) {
         console.error("Failed to load logs:", error);
       }
@@ -992,7 +984,6 @@ export default defineComponent({
         this.logs = this.logs.slice(-50000);
       }
       this.updateRecentRequests(log);
-      this.$nextTick(() => this.scrollToBottom());
     },
 
     handleNewLogs(logs: LogMessage[]) {
@@ -1002,7 +993,6 @@ export default defineComponent({
         this.logs = this.logs.slice(-50000);
       }
       logs.forEach((log) => this.updateRecentRequests(log));
-      this.$nextTick(() => this.scrollToBottom());
     },
 
     handleInitialLogs(logs: LogMessage[]) {
@@ -1014,7 +1004,6 @@ export default defineComponent({
       if (this.traceFilters.size === 0) {
         logs.forEach((log) => this.updateRecentRequests(log));
       }
-      this.$nextTick(() => this.scrollToBottom());
     },
 
     updateRecentRequests(log: LogMessage) {
@@ -1236,29 +1225,6 @@ export default defineComponent({
         }
         return container.Name;
       }
-    },
-
-    formatTimestamp(timestamp: string) {
-      if (!timestamp) return "";
-
-      // If timestamp is already in HH:MM:SS format, return it
-      if (timestamp.match(/^\d{2}:\d{2}:\d{2}/)) {
-        return timestamp.substring(0, 8); // Just HH:MM:SS
-      }
-
-      // Try to parse and format the timestamp
-      try {
-        // Handle various formats and extract time portion
-        // Oct  3 19:57:52.076536 -> 19:57:52
-        const timeMatch = timestamp.match(/(\d{2}):(\d{2}):(\d{2})(\.\d+)?/);
-        if (timeMatch) {
-          return `${timeMatch[1]}:${timeMatch[2]}:${timeMatch[3]}${timeMatch[4] ? `.${timeMatch[4].substring(1)}` : ""}`;
-        }
-      } catch {
-        // If parsing fails, return original
-      }
-
-      return timestamp;
     },
 
     setTraceFilter(type, value, event) {
@@ -1697,13 +1663,6 @@ export default defineComponent({
       }
     },
 
-    scrollToBottom() {
-      const logsEl = this.$refs.logsContainer;
-      if (logsEl) {
-        logsEl.scrollTop = logsEl.scrollHeight;
-      }
-    },
-
     escapeHtml(text) {
       const div = document.createElement("div");
       div.textContent = text;
@@ -1716,24 +1675,6 @@ export default defineComponent({
       // Show fields less than 40 characters
       const s = String(value);
       return s.length < 40;
-    },
-
-    formatFieldValue(key, value) {
-      const s = String(value);
-      if (key === "stack_trace") {
-        const ret = [];
-        value.split("\\n").forEach((line, index) => {
-          if (index < 5) {
-            ret.push(line);
-          }
-        });
-        return ret.join(" ").replaceAll("\\t", "    ");
-      }
-      if (key === "error" || key === "db.error") {
-        return value;
-      }
-
-      return s.length > 50 ? s.substring(0, 20) + "..." : s;
     },
 
     isJsonField(value) {
