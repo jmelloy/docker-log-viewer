@@ -66,10 +66,15 @@ type SampleQuery struct {
 	ServerID    *uint             `gorm:"column:server_id;index" json:"serverId,omitempty"`
 	Server      *Server           `gorm:"foreignKey:ServerID" json:"server,omitempty"`
 	RequestData string            `gorm:"not null;column:request_data" json:"requestData"`
-	DisplayName string            `gorm:"-" json:"displayName"` // Computed field, not stored in DB
-	CreatedAt   time.Time         `json:"createdAt"`
-	UpdatedAt   time.Time         `json:"updatedAt"`
-	DeletedAt   gorm.DeletedAt    `gorm:"index" json:"-"`
+	// OpenAPI linkage: the HTTP method (empty = POST), source spec/operation and generated prompt.
+	Method           string         `gorm:"column:method" json:"method,omitempty"`
+	OpenAPISpecID    *uint          `gorm:"column:openapi_spec_id;index" json:"openapiSpecId,omitempty"`
+	OpenAPIOperation string         `gorm:"column:openapi_operation" json:"openapiOperation,omitempty"`
+	SamplePrompt     string         `gorm:"column:sample_prompt" json:"samplePrompt,omitempty"`
+	DisplayName      string         `gorm:"-" json:"displayName"` // Computed field, not stored in DB
+	CreatedAt        time.Time      `json:"createdAt"`
+	UpdatedAt        time.Time      `json:"updatedAt"`
+	DeletedAt        gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 func (SampleQuery) TableName() string {
@@ -96,6 +101,10 @@ type Request struct {
 	DisplayName         string            `gorm:"-" json:"displayName"` // Computed field, not stored in DB
 	BearerTokenOverride string            `gorm:"column:bearer_token_override" json:"bearerTokenOverride,omitempty"`
 	DevIDOverride       string            `gorm:"column:dev_id_override" json:"devIdOverride,omitempty"`
+	Method              string            `gorm:"column:method" json:"method,omitempty"`
+	OpenAPISpecID       *uint             `gorm:"column:openapi_spec_id;index" json:"openapiSpecId,omitempty"`
+	OpenAPIOperation    string            `gorm:"column:openapi_operation" json:"openapiOperation,omitempty"`
+	SamplePrompt        string            `gorm:"column:sample_prompt" json:"samplePrompt,omitempty"`
 	ExecutedAt          time.Time         `gorm:"not null;column:executed_at;index" json:"executedAt"`
 	CreatedAt           time.Time         `json:"createdAt"`
 	UpdatedAt           time.Time         `json:"updatedAt"`
@@ -104,6 +113,27 @@ type Request struct {
 
 func (Request) TableName() string {
 	return "requests"
+}
+
+// OpenAPISpec is an uploaded OpenAPI/Swagger document that requests can be generated from.
+type OpenAPISpec struct {
+	ID            uint           `gorm:"primaryKey" json:"id"`
+	Name          string         `gorm:"not null" json:"name"`
+	Title         string         `json:"title"`
+	Version       string         `json:"version"`
+	SpecVersion   string         `gorm:"column:spec_version" json:"specVersion"`
+	BaseURL       string         `gorm:"column:base_url" json:"baseUrl"`
+	EndpointCount int            `gorm:"column:endpoint_count" json:"endpointCount"`
+	RawSpec       string         `gorm:"not null;column:raw_spec" json:"rawSpec,omitempty"`
+	ServerID      *uint          `gorm:"column:server_id;index" json:"serverId,omitempty"`
+	Server        *Server        `gorm:"foreignKey:ServerID" json:"server,omitempty"`
+	CreatedAt     time.Time      `json:"createdAt"`
+	UpdatedAt     time.Time      `json:"updatedAt"`
+	DeletedAt     gorm.DeletedAt `gorm:"index" json:"-"`
+}
+
+func (OpenAPISpec) TableName() string {
+	return "openapi_specs"
 }
 
 // RequestLogMessages represents a log entry from an execution
@@ -199,6 +229,7 @@ type RequestDetailResponse struct {
 	SQLAnalysis   *SQLAnalysis              `json:"sqlAnalysis,omitempty"`
 	IndexAnalysis *sqlexplain.IndexAnalysis `json:"indexAnalysis,omitempty"`
 	Server        *Server                   `json:"server,omitempty"`
+	OpenAPISpec   *OpenAPISpec              `json:"openapiSpec,omitempty"`
 	DevID         string                    `json:"devId,omitempty"`
 	DisplayName   string                    `json:"displayName"` // Computed field
 }
@@ -330,7 +361,8 @@ func (s *Store) ListSampleQueries() ([]SampleQuery, error) {
 // UpdateSampleQuery replaces editable fields without changing execution history.
 func (s *Store) UpdateSampleQuery(req *SampleQuery) error {
 	result := s.db.Model(&SampleQuery{}).Where("id = ?", req.ID).
-		Select("Name", "ServerID", "URLOverride", "RequestData", "Headers").Updates(req)
+		Select("Name", "ServerID", "URLOverride", "RequestData", "Headers",
+			"Method", "OpenAPISpecID", "OpenAPIOperation", "SamplePrompt").Updates(req)
 	if result.Error != nil {
 		return fmt.Errorf("failed to update saved request: %w", result.Error)
 	}
@@ -342,6 +374,96 @@ func (s *Store) DeleteSampleQuery(id int64) error {
 	result := s.db.Delete(&SampleQuery{}, id)
 	if result.Error != nil {
 		return fmt.Errorf("failed to delete request: %w", result.Error)
+	}
+	return nil
+}
+
+// CreateOpenAPISpec stores an uploaded OpenAPI document.
+func (s *Store) CreateOpenAPISpec(spec *OpenAPISpec) (int64, error) {
+	if err := s.db.Create(spec).Error; err != nil {
+		return 0, fmt.Errorf("failed to create OpenAPI spec: %w", err)
+	}
+	return int64(spec.ID), nil
+}
+
+// GetOpenAPISpec retrieves an OpenAPI spec (including the raw document) by ID.
+func (s *Store) GetOpenAPISpec(id int64) (*OpenAPISpec, error) {
+	var spec OpenAPISpec
+	result := s.db.Preload("Server").First(&spec, id)
+	if result.Error != nil {
+		if result.Error == gorm.ErrRecordNotFound {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get OpenAPI spec: %w", result.Error)
+	}
+	return &spec, nil
+}
+
+// ListOpenAPISpecs lists OpenAPI specs without their raw documents.
+func (s *Store) ListOpenAPISpecs() ([]OpenAPISpec, error) {
+	var specs []OpenAPISpec
+	result := s.db.Preload("Server").Omit("raw_spec").Order("updated_at DESC").Find(&specs)
+	if result.Error != nil {
+		return nil, fmt.Errorf("failed to list OpenAPI specs: %w", result.Error)
+	}
+	return specs, nil
+}
+
+// UpdateOpenAPISpec replaces the editable fields of an OpenAPI spec.
+func (s *Store) UpdateOpenAPISpec(spec *OpenAPISpec) error {
+	result := s.db.Model(&OpenAPISpec{}).Where("id = ?", spec.ID).
+		Select("Name", "Title", "Version", "SpecVersion", "BaseURL", "EndpointCount", "RawSpec", "ServerID").Updates(spec)
+	if result.Error != nil {
+		return fmt.Errorf("failed to update OpenAPI spec: %w", result.Error)
+	}
+	return nil
+}
+
+// DeleteOpenAPISpec soft-deletes an OpenAPI spec. Linked requests keep their
+// openapi_spec_id/operation for history.
+func (s *Store) DeleteOpenAPISpec(id int64) error {
+	if err := s.db.Delete(&OpenAPISpec{}, id).Error; err != nil {
+		return fmt.Errorf("failed to delete OpenAPI spec: %w", err)
+	}
+	return nil
+}
+
+// ListRequestsByOpenAPISpec lists executions generated from an OpenAPI spec.
+func (s *Store) ListRequestsByOpenAPISpec(specID int64) ([]Request, error) {
+	var requests []Request
+	result := s.db.Where("openapi_spec_id = ?", specID).Order("executed_at DESC").Find(&requests)
+	if result.Error != nil {
+		return nil, fmt.Errorf("failed to list requests: %w", result.Error)
+	}
+	for i := range requests {
+		requests[i].DisplayName = computeDisplayName(requests[i].Name, requests[i].RequestBody)
+		if requests[i].DisplayName == "Unknown" && requests[i].OpenAPIOperation != "" {
+			requests[i].DisplayName = requests[i].OpenAPIOperation
+		}
+	}
+	return requests, nil
+}
+
+// ListSampleQueriesByOpenAPISpec lists saved requests generated from an OpenAPI spec.
+func (s *Store) ListSampleQueriesByOpenAPISpec(specID int64) ([]SampleQuery, error) {
+	var samples []SampleQuery
+	result := s.db.Preload("Server").Where("openapi_spec_id = ?", specID).Order("updated_at DESC").Find(&samples)
+	if result.Error != nil {
+		return nil, fmt.Errorf("failed to list sample queries: %w", result.Error)
+	}
+	for i := range samples {
+		samples[i].DisplayName = computeDisplayName(samples[i].Name, samples[i].RequestData)
+	}
+	return samples, nil
+}
+
+// UpdateRequestOpenAPILink associates an existing execution with an OpenAPI operation.
+func (s *Store) UpdateRequestOpenAPILink(requestID int64, specID *uint, operation, prompt string) error {
+	result := s.db.Model(&Request{}).Where("id = ?", requestID).
+		Select("OpenAPISpecID", "OpenAPIOperation", "SamplePrompt").
+		Updates(&Request{OpenAPISpecID: specID, OpenAPIOperation: operation, SamplePrompt: prompt})
+	if result.Error != nil {
+		return fmt.Errorf("failed to link request to OpenAPI spec: %w", result.Error)
 	}
 	return nil
 }
@@ -664,6 +786,17 @@ func (s *Store) GetRequestDetail(executionID int64) (*RequestDetailResponse, err
 		}
 	}
 
+	var spec *OpenAPISpec
+	if exec.OpenAPISpecID != nil {
+		spec, err = s.GetOpenAPISpec(int64(*exec.OpenAPISpecID))
+		if err != nil {
+			return nil, err
+		}
+		if spec != nil {
+			spec.RawSpec = ""
+		}
+	}
+
 	logs, err := s.GetRequestLogs(executionID)
 	if err != nil {
 		return nil, err
@@ -691,6 +824,7 @@ func (s *Store) GetRequestDetail(executionID int64) (*RequestDetailResponse, err
 		Logs:        logs,
 		SQLQueries:  sqlQueries,
 		Server:      server,
+		OpenAPISpec: spec,
 		DisplayName: displayName,
 		DevID:       exec.DevIDOverride,
 	}

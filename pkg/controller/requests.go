@@ -20,6 +20,46 @@ import (
 	"github.com/jomei/notionapi"
 )
 
+// createRequestInput is the body accepted by POST /api/requests.
+type createRequestInput struct {
+	Headers                  map[string]string `json:"headers,omitempty"`
+	ServerID                 *uint             `json:"serverId"`
+	URLOverride              string            `json:"urlOverride,omitempty"`
+	BearerTokenOverride      string            `json:"bearerTokenOverride,omitempty"`
+	DevIDOverride            string            `json:"devIdOverride,omitempty"`
+	ExperimentalModeOverride string            `json:"experimentalModeOverride,omitempty"`
+	RequestData              string            `json:"requestData"`
+	Sync                     bool              `json:"sync,omitempty"`
+	SampleID                 *uint             `json:"sampleId,omitempty"`
+	// Method is the HTTP method; empty inherits from the sample, else POST.
+	Method string `json:"method,omitempty"`
+	// OpenAPI linkage (see /api/requests/openapi/...). Inherited from the sample when empty.
+	OpenAPISpecID    *uint  `json:"openapiSpecId,omitempty"`
+	OpenAPIOperation string `json:"openapiOperation,omitempty"`
+	SamplePrompt     string `json:"samplePrompt,omitempty"`
+	Name             string `json:"name,omitempty"`
+}
+
+// requestError carries an HTTP status for pipeline failures.
+type requestError struct {
+	status  int
+	message string
+}
+
+func (e *requestError) Error() string { return e.message }
+
+func newRequestError(status int, format string, args ...any) *requestError {
+	return &requestError{status: status, message: fmt.Sprintf(format, args...)}
+}
+
+func writeRequestError(w http.ResponseWriter, err error) {
+	if re, ok := err.(*requestError); ok {
+		http.Error(w, re.message, re.status)
+		return
+	}
+	http.Error(w, err.Error(), http.StatusInternalServerError)
+}
+
 // HandleCreateRequest creates a new request
 func (c *Controller) HandleCreateRequest(w http.ResponseWriter, r *http.Request) {
 	if c.store == nil {
@@ -27,41 +67,37 @@ func (c *Controller) HandleCreateRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var input struct {
-		Headers                  map[string]string `json:"headers,omitempty"`
-		ServerID                 *uint             `json:"serverId"`
-		URLOverride              string            `json:"urlOverride,omitempty"`
-		BearerTokenOverride      string            `json:"bearerTokenOverride,omitempty"`
-		DevIDOverride            string            `json:"devIdOverride,omitempty"`
-		ExperimentalModeOverride string            `json:"experimentalModeOverride,omitempty"`
-		RequestData              string            `json:"requestData"`
-		Sync                     bool              `json:"sync,omitempty"`
-		SampleID                 *uint             `json:"sampleId,omitempty"`
-	}
-
+	var input createRequestInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	if input.RequestData == "" {
-		http.Error(w, "requestData is required", http.StatusBadRequest)
+	result, err := c.submitRequest(input)
+	if err != nil {
+		writeRequestError(w, err)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(result)
+}
+
+// submitRequest records and executes a request through the pipeline: resolve
+// server/sample settings, persist the execution, send it, then collect logs
+// and SQL. Sync requests block until completion.
+func (c *Controller) submitRequest(input createRequestInput) (map[string]any, error) {
+	explicitMethod := input.Method != ""
 
 	if input.ServerID == nil {
-		http.Error(w, "serverId is required", http.StatusBadRequest)
-		return
+		return nil, newRequestError(http.StatusBadRequest, "serverId is required")
 	}
 
 	server, err := c.store.GetServer(int64(*input.ServerID))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 	if server == nil {
-		http.Error(w, "Server not found", http.StatusNotFound)
-		return
+		return nil, newRequestError(http.StatusNotFound, "Server not found")
 	}
 
 	endpoint := input.URLOverride
@@ -69,22 +105,52 @@ func (c *Controller) HandleCreateRequest(w http.ResponseWriter, r *http.Request)
 	if input.SampleID != nil {
 		sample, err := c.store.GetSampleQuery(int64(*input.SampleID))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+			return nil, err
 		}
 		if sample == nil {
-			http.Error(w, "Sample query not found", http.StatusNotFound)
-			return
+			return nil, newRequestError(http.StatusNotFound, "Sample query not found")
 		}
 		sampleHeaders = sample.Headers
 		if endpoint == "" {
 			endpoint = sample.URLOverride
 		}
+		if input.Method == "" && sample.Method != "" {
+			input.Method = sample.Method
+			explicitMethod = true
+		}
+		if input.OpenAPISpecID == nil && sample.OpenAPISpecID != nil {
+			input.OpenAPISpecID = sample.OpenAPISpecID
+			input.OpenAPIOperation = sample.OpenAPIOperation
+			if input.SamplePrompt == "" {
+				input.SamplePrompt = sample.SamplePrompt
+			}
+		}
 	}
+
+	method, err := httputil.NormalizeMethod(input.Method)
+	if err != nil {
+		return nil, newRequestError(http.StatusBadRequest, "%s", err.Error())
+	}
+
+	// Legacy (GraphQL) requests are always POSTed with a body; requests with an
+	// explicit method or generated from OpenAPI may legitimately have none.
+	if input.RequestData == "" && !explicitMethod && input.OpenAPISpecID == nil {
+		return nil, newRequestError(http.StatusBadRequest, "requestData is required")
+	}
+
+	if input.OpenAPISpecID != nil {
+		spec, err := c.store.GetOpenAPISpec(int64(*input.OpenAPISpecID))
+		if err != nil {
+			return nil, err
+		}
+		if spec == nil {
+			return nil, newRequestError(http.StatusNotFound, "OpenAPI spec not found")
+		}
+	}
+
 	url, err := httputil.ResolveRequestURL(server.URL, endpoint)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return nil, newRequestError(http.StatusBadRequest, "%s", err.Error())
 	}
 	bearerToken := server.BearerToken
 	devID := server.DevID
@@ -109,13 +175,16 @@ func (c *Controller) HandleCreateRequest(w http.ResponseWriter, r *http.Request)
 	}
 	for _, layer := range []map[string]string{server.Headers, sampleHeaders, input.Headers} {
 		if err := httputil.ValidateHeaders(layer); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+			return nil, newRequestError(http.StatusBadRequest, "%s", err.Error())
 		}
 	}
 	headers := httputil.MergeHeaders(legacyHeaders, server.Headers, sampleHeaders, input.Headers)
 	requestIDHeader := httputil.GenerateRequestID()
 
+	storedMethod := method
+	if !explicitMethod {
+		storedMethod = "" // legacy POST; keep the column empty for backwards compatibility
+	}
 	execution := &store.Request{
 		Headers:             headers,
 		URL:                 url,
@@ -125,20 +194,24 @@ func (c *Controller) HandleCreateRequest(w http.ResponseWriter, r *http.Request)
 		ExecutedAt:          time.Now(),
 		StatusCode:          0,
 		IsSync:              input.Sync,
+		Name:                input.Name,
 		BearerTokenOverride: input.BearerTokenOverride,
 		DevIDOverride:       input.DevIDOverride,
 		SampleID:            input.SampleID,
+		Method:              storedMethod,
+		OpenAPISpecID:       input.OpenAPISpecID,
+		OpenAPIOperation:    input.OpenAPIOperation,
+		SamplePrompt:        input.SamplePrompt,
 	}
 
 	execID, err := c.store.CreateRequest(execution)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 
 	executeRequest := func() {
 		startTime := time.Now()
-		statusCode, responseBody, responseHeaders, err := httputil.MakeHTTPRequest(url, []byte(input.RequestData), requestIDHeader, bearerToken, devID, experimentalMode, headers)
+		statusCode, responseBody, responseHeaders, err := httputil.MakeHTTPRequestWithMethod(method, url, []byte(input.RequestData), requestIDHeader, bearerToken, devID, experimentalMode, headers)
 		execution.DurationMS = time.Since(startTime).Milliseconds()
 		execution.StatusCode = statusCode
 		execution.ResponseBody = responseBody
@@ -172,20 +245,17 @@ func (c *Controller) HandleCreateRequest(w http.ResponseWriter, r *http.Request)
 
 	if input.Sync {
 		executeRequest()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		return map[string]any{
 			"status":      "completed",
 			"executionId": execID,
 			"execution":   execution,
-		})
-	} else {
-		go executeRequest()
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"status":      "started",
-			"executionId": execID,
-		})
+		}, nil
 	}
+	go executeRequest()
+	return map[string]any{
+		"status":      "started",
+		"executionId": execID,
+	}, nil
 }
 
 // HandleListRequestsBySample lists executions for a request

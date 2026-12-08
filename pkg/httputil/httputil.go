@@ -44,6 +44,34 @@ func ResolveRequestURL(serverURL, endpoint string) (string, error) {
 // MakeHTTPRequest executes an HTTP POST request with the given parameters
 // Returns: statusCode, responseBody, responseHeaders (as JSON), error
 func MakeHTTPRequest(url string, data []byte, requestID, bearerToken, devID, experimentalMode string, customHeaders ...map[string]string) (int, string, string, error) {
+	return MakeHTTPRequestWithMethod("POST", url, data, requestID, bearerToken, devID, experimentalMode, customHeaders...)
+}
+
+// allowedMethods are the HTTP methods the request pipeline may send.
+var allowedMethods = map[string]bool{
+	"GET": true, "PUT": true, "POST": true, "DELETE": true,
+	"OPTIONS": true, "HEAD": true, "PATCH": true, "TRACE": true,
+}
+
+// NormalizeMethod upper-cases an HTTP method, defaulting to POST, and rejects unknown methods.
+func NormalizeMethod(method string) (string, error) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method == "" {
+		return "POST", nil
+	}
+	if !allowedMethods[method] {
+		return "", fmt.Errorf("unsupported HTTP method %q", method)
+	}
+	return method, nil
+}
+
+// MakeHTTPRequestWithMethod executes an HTTP request with an explicit method.
+// An empty body is sent without a Content-Type unless one is supplied in customHeaders.
+func MakeHTTPRequestWithMethod(method, url string, data []byte, requestID, bearerToken, devID, experimentalMode string, customHeaders ...map[string]string) (int, string, string, error) {
+	method, err := NormalizeMethod(method)
+	if err != nil {
+		return 0, "", "", err
+	}
 	for _, headers := range customHeaders {
 		if err := ValidateHeaders(headers); err != nil {
 			return 0, "", "", err
@@ -52,12 +80,18 @@ func MakeHTTPRequest(url string, data []byte, requestID, bearerToken, devID, exp
 	// Replace localhost with host.docker.internal if running in Docker
 	url = utils.ReplaceLocalhostWithDockerHost(url)
 
-	req, err := http.NewRequest("POST", url, bytes.NewReader(data))
+	var body io.Reader
+	if len(data) > 0 {
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, url, body)
 	if err != nil {
 		return 0, "", "", err
 	}
 
-	req.Header.Set("Content-Type", "application/json")
+	if len(data) > 0 || method == "POST" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("X-Request-Id", requestID)
 
 	if bearerToken != "" {

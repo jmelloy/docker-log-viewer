@@ -890,6 +890,16 @@ func (wa *WebApp) Run(addr string) error {
 	r.HandleFunc("/api/requests", ctrl.HandleCreateRequest).Methods("POST")
 	// r.HandleFunc("/api/requests", ctrl.HandleListRequestsBySample).Methods("GET")
 	r.HandleFunc("/api/requests", ctrl.HandleListAllRequests).Methods("GET")
+	// OpenAPI integration: upload specs, generate requests + sample prompts from endpoints
+	r.HandleFunc("/api/requests/openapi/parse", ctrl.HandleParseOpenAPISpec).Methods("POST")
+	r.HandleFunc("/api/requests/openapi/specs", ctrl.HandleListOpenAPISpecs).Methods("GET")
+	r.HandleFunc("/api/requests/openapi/specs", ctrl.HandleCreateOpenAPISpec).Methods("POST")
+	r.HandleFunc("/api/requests/openapi/specs/{id}", ctrl.HandleGetOpenAPISpec).Methods("GET")
+	r.HandleFunc("/api/requests/openapi/specs/{id}", ctrl.HandleUpdateOpenAPISpec).Methods("PUT")
+	r.HandleFunc("/api/requests/openapi/specs/{id}", ctrl.HandleDeleteOpenAPISpec).Methods("DELETE")
+	r.HandleFunc("/api/requests/openapi/specs/{id}/generate", ctrl.HandleGenerateOpenAPIRequest).Methods("POST")
+	r.HandleFunc("/api/requests/openapi/specs/{id}/requests", ctrl.HandleListOpenAPISpecRequests).Methods("GET")
+	r.HandleFunc("/api/requests/{id}/openapi", ctrl.HandleLinkRequestOpenAPI).Methods("PUT")
 	r.HandleFunc("/api/requests/{id}", ctrl.HandleGetRequestDetail).Methods("GET")
 	r.HandleFunc("/api/requests/{id}/export-notion", ctrl.HandleNotionExportForRequest).Methods("POST")
 
