@@ -22,7 +22,7 @@ func TestCustomHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	target := newReachableServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(r.Header)
 	}))
 	defer target.Close()
