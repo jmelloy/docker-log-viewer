@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import OpenAPIView from "../OpenAPIView.vue";
 import { SAMPLE_OPENAPI_SPEC } from "@/utils/openapi-sample";
@@ -12,6 +12,37 @@ function mountView() {
 describe("OpenAPIView", () => {
   beforeEach(() => {
     localStorage.clear();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify([
+            { id: 9, name: "Local API", url: "http://localhost:3000/v1" },
+            { id: 10, name: "Staging", url: "https://staging.example.com/v2" },
+          ])
+        )
+      )
+    );
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("defaults to the request manager and passes the selected server to both inputs", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    expect((wrapper.get('[data-testid="use-request-manager"]').element as HTMLInputElement).checked).toBe(true);
+    expect(wrapper.get('[data-testid="openapi-server"]').element).toHaveProperty("value", "9");
+    expect(wrapper.findComponent({ name: "OpenAPISpecInput" }).props()).toMatchObject({
+      useRequestManager: true,
+      serverId: 9,
+    });
+    await wrapper.get('[data-testid="load-example"]').trigger("click");
+    expect(wrapper.findComponent({ name: "ApiTester" }).props()).toMatchObject({
+      useRequestManager: true,
+      serverId: 9,
+    });
+    await wrapper.get('[data-testid="use-request-manager"]').setValue(false);
+    expect(wrapper.findComponent({ name: "ApiTester" }).props("useRequestManager")).toBe(false);
   });
 
   it("starts with an empty state", () => {
@@ -26,10 +57,10 @@ describe("OpenAPIView", () => {
 
     expect(wrapper.get('[data-testid="spec-summary"]').text()).toContain("Petstore");
     expect(wrapper.findAll('[data-testid="endpoint-item"]')).toHaveLength(6);
-    expect(wrapper.get('[data-testid="prompt-title"]').text()).toBe("List pets");
+    expect(wrapper.get('[data-testid="endpoint-title"]').text()).toBe("List pets");
 
     await wrapper.findAll('[data-testid="endpoint-item"]')[2].trigger("click");
-    expect(wrapper.get('[data-testid="prompt-title"]').text()).toBe("Get a pet by ID");
+    expect(wrapper.get('[data-testid="endpoint-title"]').text()).toBe("Get a pet by ID");
     expect(localStorage.getItem("openapi.specText")).toContain("Petstore");
   });
 
@@ -41,13 +72,19 @@ describe("OpenAPIView", () => {
     expect(wrapper.find('[data-testid="spec-summary"]').exists()).toBe(false);
   });
 
-  it("regenerates prompt URLs when the base URL is overridden", async () => {
+  it("uses the selected server as the base URL for prompts and Try it", async () => {
     const wrapper = mountView();
+    await flushPromises();
     await wrapper.get('[data-testid="load-example"]').trigger("click");
-    expect(wrapper.get('[data-testid="prompt-url"]').text()).toMatch(/^https:\/\/petstore\.example\.com\/v1\/pets/);
-
-    await wrapper.get('[data-testid="base-url"]').setValue("http://localhost:3000/");
-    expect(wrapper.get('[data-testid="prompt-url"]').text()).toMatch(/^http:\/\/localhost:3000\/pets/);
+    expect(wrapper.get('[data-testid="tester-url"]').element).toHaveProperty(
+      "value",
+      expect.stringContaining("http://localhost:3000/v1/pets")
+    );
+    await wrapper.get('[data-testid="openapi-server"]').setValue("10");
+    expect(wrapper.get('[data-testid="tester-url"]').element).toHaveProperty(
+      "value",
+      expect.stringContaining("https://staging.example.com/v2/pets")
+    );
   });
 
   it("restores the last spec from localStorage", async () => {
@@ -57,11 +94,19 @@ describe("OpenAPIView", () => {
     expect(wrapper.findAll('[data-testid="endpoint-item"]')).toHaveLength(6);
   });
 
-  it("toggles the API tester", async () => {
+  it("combines the editor and prompt without duplicate headers or disclosure controls", async () => {
     const wrapper = mountView();
     await wrapper.get('[data-testid="load-example"]').trigger("click");
-    expect(wrapper.find('[data-testid="tester-url"]').exists()).toBe(false);
-    await wrapper.get('[data-testid="toggle-tester"]').trigger("click");
     expect(wrapper.find('[data-testid="tester-url"]').exists()).toBe(true);
+    expect(wrapper.findAll("h2").map((heading) => heading.text())).not.toContain("Try it");
+    expect(wrapper.findAll("h2").map((heading) => heading.text())).not.toContain("Sample prompt");
+    expect(wrapper.find("details").exists()).toBe(false);
+    expect(wrapper.find('[data-testid="toggle-tester"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="endpoint-title"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="prompt-title"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-testid="code-curl"]')).toHaveLength(1);
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="prompt-body"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="code-response"]').exists()).toBe(true);
   });
 });

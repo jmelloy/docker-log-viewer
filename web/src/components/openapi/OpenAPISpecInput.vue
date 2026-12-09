@@ -1,5 +1,19 @@
 <template>
   <div class="openapi-spec-input">
+    <form class="spec-input-toolbar" @submit.prevent="loadURL">
+      <label for="spec-url">Spec URL</label>
+      <input
+        id="spec-url"
+        v-model="specURL"
+        type="url"
+        required
+        placeholder="https://api.example.com/openapi.json"
+        data-testid="spec-url"
+      />
+      <button type="submit" class="btn-secondary" data-testid="load-url" :disabled="loading || !specURL.trim()">
+        {{ loading ? "Loading…" : "Load URL" }}
+      </button>
+    </form>
     <div class="spec-input-toolbar">
       <label class="btn-secondary spec-upload-label">
         📁 Upload spec
@@ -38,8 +52,9 @@
       @drop.prevent="onDrop"
     ></textarea>
 
-    <div v-if="error" class="spec-error" data-testid="spec-error">{{ error }}</div>
-    <div v-else-if="fileError" class="spec-error" data-testid="spec-error">{{ fileError }}</div>
+    <div v-if="fileError || error" class="spec-error" role="alert" data-testid="spec-error">
+      {{ fileError || error }}
+    </div>
 
     <button
       type="button"
@@ -54,7 +69,8 @@
 </template>
 
 <script lang="ts">
-import { defineComponent } from "vue";
+import { defineComponent, type PropType } from "vue";
+import { sendOpenAPIRequest } from "@/utils/openapi-request";
 import { SAMPLE_OPENAPI_SPEC } from "@/utils/openapi-sample";
 
 export default defineComponent({
@@ -62,16 +78,41 @@ export default defineComponent({
   props: {
     modelValue: { type: String, default: "" },
     error: { type: String, default: "" },
+    useRequestManager: { type: Boolean, default: true },
+    serverId: { type: Number as PropType<number | null>, default: null },
   },
   emits: ["update:modelValue", "parse"],
   data() {
     return {
+      specURL: "",
+      loading: false,
       fileName: "",
       fileError: "",
       dragOver: false,
     };
   },
   methods: {
+    async loadURL() {
+      this.loading = true;
+      this.fileError = "";
+      try {
+        const response = await sendOpenAPIRequest(
+          this.specURL.trim(),
+          { method: "GET" },
+          this.useRequestManager,
+          this.serverId
+        );
+        if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`);
+        const text = await response.text();
+        this.fileName = "";
+        this.$emit("update:modelValue", text);
+        this.$emit("parse", text);
+      } catch (err) {
+        this.fileError = `Could not load spec: ${(err as Error).message}`;
+      } finally {
+        this.loading = false;
+      }
+    },
     async readFile(file: File | undefined | null) {
       if (!file) return;
       this.fileError = "";
