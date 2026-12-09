@@ -18,6 +18,7 @@ describe("PromptViewer", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("shows an empty state without a prompt", () => {
@@ -25,79 +26,71 @@ describe("PromptViewer", () => {
     expect(wrapper.find('[data-testid="prompt-empty"]').exists()).toBe(true);
   });
 
-  it("renders the title, url and highlighted prompt segments", () => {
+  it("shows highlighted response and cURL examples without tabs or duplicated request data", () => {
     const wrapper = mount(PromptViewer, { props: { prompt: createPet } });
-    expect(wrapper.get('[data-testid="prompt-title"]').text()).toBe("Create a pet");
-    expect(wrapper.get('[data-testid="prompt-url"]').text()).toBe("https://petstore.example.com/v1/pets");
-
-    const json = wrapper.findAll('[data-testid="segment-json"]');
-    expect(json.length).toBe(2);
-    // highlight.js wraps JSON keys in spans.
-    expect(json[0].html()).toContain("hljs-attr");
-    expect(json[0].text()).toContain('"name": "Rex"');
-
-    const bash = wrapper.get('[data-testid="segment-bash"]');
-    expect(bash.text()).toBe(createPet.curl);
-    expect(bash.html()).toContain("hljs-");
+    expect(wrapper.get('[data-testid="prompt-title"]').text()).toContain("Create a pet");
+    expect(wrapper.get('[data-testid="prompt-url"]').text()).toBe(createPet.url);
+    expect(wrapper.find('[role="tablist"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="prompt-body"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="code-body"]').exists()).toBe(false);
+    const response = wrapper.get('[data-testid="code-response"]');
+    expect(JSON.parse(response.text())).toEqual({ name: "Rex", tag: "dog", id: 42 });
+    expect(response.html()).toContain("hljs-attr");
+    const curl = wrapper.get('[data-testid="code-curl"]');
+    expect(curl.text()).toBe(createPet.curl);
+    expect(curl.html()).toContain("hljs-");
+    const sections = wrapper.findAll("section");
+    expect(sections[sections.length - 1].text()).toContain(createPet.curl);
   });
 
-  it("only shows the body/response tabs when the endpoint has them", () => {
-    const withBody = mount(PromptViewer, { props: { prompt: createPet } });
-    expect(withBody.find('[data-testid="prompt-tab-body"]').exists()).toBe(true);
-    expect(withBody.find('[data-testid="prompt-tab-response"]').exists()).toBe(true);
-
-    const noBody = mount(PromptViewer, { props: { prompt: deletePet } });
-    expect(noBody.find('[data-testid="prompt-tab-body"]').exists()).toBe(false);
-    expect(noBody.find('[data-testid="prompt-tab-response"]').exists()).toBe(false);
-  });
-
-  it("switches tabs", async () => {
+  it("hides the response section for endpoints without an example", async () => {
     const wrapper = mount(PromptViewer, { props: { prompt: createPet } });
-    await wrapper.get('[data-testid="prompt-tab-curl"]').trigger("click");
-    expect(wrapper.get('[data-testid="code-curl"]').text()).toBe(createPet.curl);
-
-    await wrapper.get('[data-testid="prompt-tab-response"]').trigger("click");
-    expect(JSON.parse(wrapper.get('[data-testid="code-response"]').text())).toEqual({
-      name: "Rex",
-      tag: "dog",
-      id: 42,
-    });
-  });
-
-  it("falls back to the prompt tab when the new endpoint lacks the active tab", async () => {
-    const wrapper = mount(PromptViewer, { props: { prompt: createPet } });
-    await wrapper.get('[data-testid="prompt-tab-body"]').trigger("click");
     await wrapper.setProps({ prompt: deletePet });
-    expect(wrapper.get('[data-testid="prompt-tab-prompt"]').classes()).toContain("active");
+    expect(wrapper.find('[data-testid="code-response"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="code-curl"]').text()).toBe(deletePet.curl);
   });
 
-  it("copies the active tab to the clipboard and shows feedback", async () => {
+  it("can omit the standalone header when used under the editor", () => {
+    const wrapper = mount(PromptViewer, { props: { prompt: createPet, showHeader: false } });
+    expect(wrapper.find('[data-testid="prompt-title"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="code-response"]').exists()).toBe(true);
+  });
+
+  it("copies each example with feedback on only its own button", async () => {
     vi.useFakeTimers();
     const wrapper = mount(PromptViewer, { props: { prompt: createPet } });
-    const button = wrapper.get('[data-testid="copy-button"]');
-
-    await button.trigger("click");
+    const responseButton = wrapper.get('[data-testid="copy-response"]');
+    const curlButton = wrapper.get('[data-testid="copy-curl"]');
+    await responseButton.trigger("click");
     await flushPromises();
-    expect(writeText).toHaveBeenCalledWith(createPet.prompt);
-    expect(button.text()).toBe("✓ Copied");
-    expect(wrapper.emitted("copied")?.[0][0]).toEqual({ tab: "prompt", text: createPet.prompt });
-
-    await wrapper.get('[data-testid="prompt-tab-curl"]').trigger("click");
-    await button.trigger("click");
+    expect(JSON.parse(writeText.mock.calls[0][0])).toEqual({ name: "Rex", tag: "dog", id: 42 });
+    expect(responseButton.text()).toBe("✓ Copied");
+    expect(curlButton.text()).toBe("Copy cURL");
+    await curlButton.trigger("click");
     await flushPromises();
     expect(writeText).toHaveBeenLastCalledWith(createPet.curl);
-
+    expect(wrapper.emitted("copied")?.[1][0]).toEqual({ tab: "curl", text: createPet.curl });
+    expect(curlButton.text()).toBe("✓ Copied");
+    expect(responseButton.text()).toBe("Copy response");
     vi.advanceTimersByTime(2000);
     await flushPromises();
-    expect(button.text()).toBe("📋 Copy");
+    expect(curlButton.text()).toBe("Copy cURL");
+  });
+
+  it("clears copy feedback when the endpoint changes", async () => {
+    const wrapper = mount(PromptViewer, { props: { prompt: createPet } });
+    await wrapper.get('[data-testid="copy-curl"]').trigger("click");
+    await flushPromises();
+    await wrapper.setProps({ prompt: deletePet });
+    expect(wrapper.get('[data-testid="copy-curl"]').text()).toBe("Copy cURL");
   });
 
   it("reports clipboard failures", async () => {
     writeText.mockRejectedValue(new Error("denied"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const wrapper = mount(PromptViewer, { props: { prompt: createPet } });
-    await wrapper.get('[data-testid="copy-button"]').trigger("click");
+    await wrapper.get('[data-testid="copy-curl"]').trigger("click");
     await flushPromises();
-    expect(wrapper.get('[data-testid="copy-button"]').text()).toBe("Copy failed");
+    expect(wrapper.get('[data-testid="copy-curl"]').text()).toBe("Copy failed");
   });
 });

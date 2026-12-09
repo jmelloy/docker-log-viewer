@@ -17,7 +17,32 @@
               {{ showInput ? "Hide" : "Edit" }}
             </button>
           </div>
-          <OpenAPISpecInput v-show="showInput || !spec" v-model="specText" :error="parseError" @parse="parse" />
+          <label>
+            <input v-model="useRequestManager" type="checkbox" data-testid="use-request-manager" />
+            Use request manager
+          </label>
+          <label>
+            Server
+            <select v-model="serverId" data-testid="openapi-server">
+              <option :value="null">Select a server</option>
+              <option v-for="server in servers" :key="server.id" :value="server.id">
+                {{ server.name }} ({{ server.url }})
+              </option>
+            </select>
+          </label>
+          <p v-if="useRequestManager">
+            Requests are saved and use the selected server’s headers and credentials. Check the target URL before
+            sending.
+          </p>
+          <p v-if="serverError" role="alert">{{ serverError }}</p>
+          <OpenAPISpecInput
+            v-show="showInput || !spec"
+            v-model="specText"
+            :error="parseError"
+            :use-request-manager="useRequestManager"
+            :server-id="serverId"
+            @parse="parse"
+          />
         </section>
 
         <section v-if="spec" class="openapi-panel openapi-endpoints">
@@ -32,8 +57,8 @@
         <div v-if="!spec" class="empty-state" data-testid="openapi-empty">
           <h2>Generate sample prompts from an OpenAPI spec</h2>
           <p>
-            Upload or paste an OpenAPI 3.x / Swagger 2.0 JSON document to browse its endpoints and copy ready-made
-            prompts.
+            Load a URL, upload or paste an OpenAPI 3.x / Swagger 2.0 JSON document to browse its endpoints and copy
+            ready-made prompts.
           </p>
         </div>
 
@@ -48,35 +73,21 @@
               </span>
             </div>
             <div class="spec-actions">
-              <label class="base-url-field">
-                <span>Base URL</span>
-                <input
-                  v-model="baseUrlOverride"
-                  type="text"
-                  data-testid="base-url"
-                  :placeholder="spec.baseUrl || 'https://api.example.com'"
-                  spellcheck="false"
-                />
-              </label>
+              <span data-testid="base-url">Base URL: {{ effectiveBaseUrl }}</span>
               <button type="button" class="btn-secondary" data-testid="copy-all" @click="copyAll">
                 {{ copiedAll ? "✓ Copied" : "Copy all prompts" }}
               </button>
             </div>
           </div>
 
-          <PromptViewer :prompt="selectedPrompt" />
-
-          <section v-if="selectedPrompt" class="openapi-panel tester-panel">
-            <button
-              type="button"
-              class="openapi-panel-header tester-toggle"
-              data-testid="toggle-tester"
-              :aria-expanded="showTester"
-              @click="showTester = !showTester"
-            >
-              <h2>{{ showTester ? "▾" : "▸" }} Try it</h2>
-            </button>
-            <ApiTester v-if="showTester" :prompt="selectedPrompt" />
+          <section v-if="selectedPrompt" class="openapi-panel">
+            <ApiTester
+              :prompt="selectedPrompt"
+              :base-url="effectiveBaseUrl"
+              :use-request-manager="useRequestManager"
+              :server-id="serverId"
+            />
+            <PromptViewer :prompt="selectedPrompt" :show-header="false" />
           </section>
         </template>
       </main>
@@ -98,23 +109,25 @@ import {
   type SamplePrompt,
 } from "@/utils/openapi";
 import { endpointKey } from "@/utils/openapi-ui";
-import { Storage } from "@/utils/api";
+import { API, Storage } from "@/utils/api";
+import type { Server } from "@/types";
 
 const SPEC_STORAGE_KEY = "openapi.specText";
-const BASE_URL_STORAGE_KEY = "openapi.baseUrl";
 
 export default defineComponent({
   name: "OpenAPIView",
   components: { OpenAPISpecInput, EndpointNavigator, PromptViewer, ApiTester },
   data() {
     return {
+      useRequestManager: true,
+      serverId: null as number | null,
+      servers: [] as Server[],
+      serverError: "",
       specText: "",
       spec: null as ParsedOpenAPISpec | null,
       parseError: "",
       selectedKey: "",
-      baseUrlOverride: "",
       showInput: true,
-      showTester: false,
       copiedAll: false,
     };
   },
@@ -123,7 +136,10 @@ export default defineComponent({
       return /^2\./.test(this.spec?.specVersion || "");
     },
     effectiveBaseUrl(): string {
-      return this.baseUrlOverride.trim().replace(/\/$/, "") || this.spec?.baseUrl || "";
+      return (this.servers.find((server) => server.id === this.serverId)?.url || this.spec?.baseUrl || "").replace(
+        /\/$/,
+        ""
+      );
     },
     prompts(): SamplePrompt[] {
       return this.spec ? generateSamplePrompts(this.spec, this.effectiveBaseUrl) : [];
@@ -132,13 +148,8 @@ export default defineComponent({
       return this.prompts.find((p) => endpointKey(p.endpoint) === this.selectedKey) || null;
     },
   },
-  watch: {
-    baseUrlOverride(value: string) {
-      Storage.set(BASE_URL_STORAGE_KEY, value);
-    },
-  },
   mounted() {
-    this.baseUrlOverride = Storage.get<string>(BASE_URL_STORAGE_KEY, "") || "";
+    this.loadServers();
     const saved = Storage.get<string>(SPEC_STORAGE_KEY, "");
     if (saved) {
       this.specText = saved;
@@ -146,6 +157,14 @@ export default defineComponent({
     }
   },
   methods: {
+    async loadServers() {
+      try {
+        this.servers = await API.get<Server[]>("/api/servers");
+        this.serverId = this.servers[0]?.id ?? null;
+      } catch (err) {
+        this.serverError = `Could not load servers: ${(err as Error).message}`;
+      }
+    },
     parse(text: string) {
       try {
         const spec = parseOpenAPISpec(text);
@@ -267,38 +286,5 @@ export default defineComponent({
   display: flex;
   align-items: flex-end;
   gap: var(--spacing-sm);
-}
-
-.base-url-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  font-size: 0.75rem;
-  color: var(--text-secondary);
-}
-
-.base-url-field input {
-  width: 320px;
-  max-width: 100%;
-  padding: 0.45rem 0.5rem;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  border: 1px solid var(--border-primary);
-  border-radius: var(--radius-md);
-  font-family: var(--font-mono-alt);
-  font-size: 0.8rem;
-}
-
-.tester-panel {
-  border-top: 1px solid var(--border-primary);
-  padding-top: var(--spacing-md);
-}
-
-.tester-toggle {
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  font-family: inherit;
 }
 </style>

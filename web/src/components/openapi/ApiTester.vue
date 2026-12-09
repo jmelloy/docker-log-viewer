@@ -13,6 +13,31 @@
         </button>
       </div>
 
+      <div class="tester-description">
+        <h3 data-testid="endpoint-title">{{ prompt.title }}</h3>
+        <span v-if="prompt.endpoint.deprecated">Deprecated</span>
+        <p v-if="prompt.endpoint.description">{{ prompt.endpoint.description }}</p>
+      </div>
+
+      <fieldset v-if="parameters.length" class="tester-variables" data-testid="tester-variables">
+        <legend>Variables</legend>
+        <label v-for="param in parameters" :key="`${param.in}:${param.name}`" class="tester-field">
+          <strong>{{ param.name }}</strong>
+          <small
+            >{{ param.in }} · {{ param.schema.type || "any" }} · {{ param.required ? "required" : "optional" }}</small
+          >
+          <small v-if="param.description">{{ param.description }}</small>
+          <small v-if="param.schema.enum">Allowed: {{ param.schema.enum.join(", ") }}</small>
+          <input
+            v-model="parameterValues[`${param.in}:${param.name}`]"
+            type="text"
+            :required="param.required"
+            :data-testid="`variable-${param.in}-${param.name}`"
+            @input="updateURL"
+          />
+        </label>
+      </fieldset>
+
       <div class="tester-fields">
         <label class="tester-field">
           <span>Headers <small>(one "Name: value" per line)</small></span>
@@ -25,10 +50,30 @@
       </div>
 
       <p class="tester-hint">
-        Requests are sent directly from your browser, so the target API must allow CORS from this origin.
+        {{
+          useRequestManager
+            ? "Requests are saved through the request manager. Cancel stops waiting but does not stop the server request."
+            : "Requests are sent directly from your browser, so the target API must allow CORS from this origin."
+        }}
       </p>
     </form>
 
+    <form v-if="prompt" class="tester-request-line" @submit.prevent="saveSample">
+      <label class="tester-field">
+        <span>Sample query name</span>
+        <input v-model="sampleName" type="text" required data-testid="sample-name" />
+      </label>
+      <button
+        type="submit"
+        class="btn-secondary"
+        data-testid="save-sample"
+        :disabled="saving || !sampleName.trim() || !url"
+      >
+        {{ saving ? "Saving…" : "Save sample query" }}
+      </button>
+      <span v-if="saved" role="status" data-testid="sample-saved">Sample query saved.</span>
+    </form>
+    <div v-if="saveError" role="alert" class="tester-error" data-testid="sample-error">{{ saveError }}</div>
     <div v-if="error" class="tester-error" data-testid="tester-error">{{ error }}</div>
 
     <div v-if="response" class="tester-response" data-testid="tester-response">
@@ -51,8 +96,10 @@
 import { defineComponent, type PropType } from "vue";
 import hljs from "highlight.js/lib/core";
 import json from "highlight.js/lib/languages/json";
-import type { SamplePrompt } from "@/utils/openapi";
+import { buildExampleUrl, type ParsedParameter, type SamplePrompt } from "@/utils/openapi";
+import { API } from "@/utils/api";
 import { parseHeaderLines } from "@/utils/openapi-ui";
+import { sendOpenAPIRequest } from "@/utils/openapi-request";
 
 if (!hljs.getLanguage("json")) hljs.registerLanguage("json", json);
 
@@ -73,10 +120,18 @@ export default defineComponent({
   name: "ApiTester",
   props: {
     prompt: { type: Object as PropType<SamplePrompt | null>, default: null },
+    baseUrl: { type: String, default: "" },
+    useRequestManager: { type: Boolean, default: true },
+    serverId: { type: Number as PropType<number | null>, default: null },
   },
   emits: ["response"],
   data() {
     return {
+      parameterValues: {} as Record<string, string>,
+      sampleName: "",
+      saving: false,
+      saved: false,
+      saveError: "",
       url: "",
       headersText: "",
       bodyText: "",
@@ -87,6 +142,9 @@ export default defineComponent({
     };
   },
   computed: {
+    parameters(): ParsedParameter[] {
+      return this.prompt ? [...this.prompt.endpoint.pathParameters, ...this.prompt.endpoint.queryParameters] : [];
+    },
     method(): string {
       return this.prompt ? this.prompt.endpoint.method.toUpperCase() : "";
     },
@@ -124,15 +182,94 @@ export default defineComponent({
       this.loading = false;
       this.error = "";
       this.response = null;
+      this.saved = false;
+      this.saveError = "";
       const prompt = this.prompt;
       if (!prompt) return;
       this.url = prompt.url;
+      this.sampleName = prompt.title;
+      this.parameterValues = Object.fromEntries(
+        this.parameters.map((param) => [
+          `${param.in}:${param.name}`,
+          param.example == null
+            ? ""
+            : Array.isArray(param.example)
+              ? param.example.join(",")
+              : typeof param.example === "object"
+                ? JSON.stringify(param.example)
+                : String(param.example),
+        ])
+      );
       const headers = prompt.endpoint.headerParameters.map((h) => `${h.name}: ${h.example ?? ""}`);
       const body = prompt.endpoint.requestBody;
       if (body) headers.push(`Content-Type: ${body.contentType}`);
       this.headersText = headers.join("\n");
       this.bodyText =
         body === null ? "" : typeof prompt.body === "string" ? prompt.body : JSON.stringify(prompt.body, null, 2);
+    },
+    updateURL() {
+      if (!this.prompt) return;
+      const withValue = (param: ParsedParameter) => ({
+        ...param,
+        example: this.parameterValues[`${param.in}:${param.name}`],
+      });
+      const endpoint = this.prompt.endpoint;
+      // Derive the prefix for standalone callers without a base URL prop.
+      const examplePath = buildExampleUrl(endpoint);
+      const baseUrl = this.baseUrl || this.prompt.url.slice(0, this.prompt.url.length - examplePath.length);
+      this.url = buildExampleUrl(
+        {
+          ...endpoint,
+          pathParameters: endpoint.pathParameters.map(withValue),
+          queryParameters: endpoint.queryParameters
+            .map(withValue)
+            .filter((param) => param.required || param.example !== ""),
+        },
+        baseUrl
+      );
+      this.saved = false;
+    },
+    async saveSample() {
+      if (!this.prompt || this.saving) return;
+      this.saving = true;
+      this.saved = false;
+      this.saveError = "";
+      try {
+        if (!this.sampleName.trim()) throw new Error("Enter a sample query name.");
+        if (
+          this.parameters.some((param) => param.required && !this.parameterValues[`${param.in}:${param.name}`]?.trim())
+        ) {
+          throw new Error("Fill in required variables before saving.");
+        }
+        const target = new URL(this.url);
+        if (!["http:", "https:"].includes(target.protocol)) throw new Error("Use an HTTP or HTTPS URL.");
+        let urlOverride = this.url;
+        if (
+          this.serverId &&
+          this.baseUrl &&
+          target.origin === new URL(this.baseUrl).origin &&
+          !target.pathname.startsWith("//") &&
+          !target.username &&
+          !target.password
+        ) {
+          urlOverride = `${target.pathname}${target.search}${target.hash}`;
+        }
+        await API.post("/api/samples/", {
+          name: this.sampleName.trim(),
+          serverId: this.serverId,
+          method: this.method,
+          urlOverride,
+          headers: parseHeaderLines(this.headersText),
+          requestData: this.hasBody && this.method !== "GET" && this.method !== "HEAD" ? this.bodyText : "",
+          openapiOperation: `${this.method} ${this.prompt.endpoint.path}`,
+          samplePrompt: this.prompt.prompt,
+        });
+        this.saved = true;
+      } catch (err) {
+        this.saveError = (err as Error).message;
+      } finally {
+        this.saving = false;
+      }
     },
     cancel() {
       this.controller?.abort();
@@ -152,8 +289,9 @@ export default defineComponent({
           signal: controller.signal,
         };
         if (this.hasBody && this.method !== "GET" && this.method !== "HEAD") init.body = this.bodyText;
-        const res = await fetch(this.url, init);
+        const res = await sendOpenAPIRequest(this.url, init, this.useRequestManager, this.serverId);
         const text = await res.text();
+        if (controller.signal.aborted) return;
         const contentType = res.headers.get("content-type") || "";
         let body = text;
         let isJson = false;
@@ -179,7 +317,7 @@ export default defineComponent({
         this.error =
           e.name === "AbortError"
             ? "Request cancelled."
-            : `Request failed: ${e.message}. If the API is on another origin, check that it allows CORS.`;
+            : `Request failed: ${e.message}${this.useRequestManager ? "" : ". If the API is on another origin, check that it allows CORS."}`;
       } finally {
         if (this.controller === controller) {
           this.loading = false;
@@ -215,6 +353,18 @@ export default defineComponent({
   align-items: center;
 }
 
+.tester-description h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 1rem;
+}
+
+.tester-description p {
+  margin: var(--spacing-sm) 0 0;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
 .tester-method {
   font-weight: 700;
   font-size: 0.8rem;
@@ -223,6 +373,7 @@ export default defineComponent({
 }
 
 .tester-url,
+.tester-field input,
 .tester-field textarea {
   background: var(--bg-primary);
   color: var(--text-primary);
@@ -244,7 +395,30 @@ export default defineComponent({
   gap: var(--spacing-sm);
 }
 
+.tester-variables {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: var(--spacing-md);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.tester-variables legend {
+  padding: 0;
+  margin-bottom: var(--spacing-sm);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.tester-variables strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
 .tester-field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 0.25rem;

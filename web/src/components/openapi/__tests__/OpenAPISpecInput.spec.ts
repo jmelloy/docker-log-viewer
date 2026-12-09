@@ -1,8 +1,70 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import OpenAPISpecInput from "../OpenAPISpecInput.vue";
 
 describe("OpenAPISpecInput", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("loads a spec URL through the request manager by default", async () => {
+    const content = '{"openapi":"3.0.0","paths":{}}';
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          execution: {
+            statusCode: 200,
+            responseBody: content,
+          },
+        })
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(OpenAPISpecInput, { props: { serverId: 3 } });
+    await wrapper.get('[data-testid="spec-url"]').setValue("https://example.com/spec.json");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/requests");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      method: "GET",
+      serverId: 3,
+      sync: true,
+      urlOverride: "https://example.com/spec.json",
+    });
+    expect(wrapper.emitted("parse")?.[0]).toEqual([content]);
+    expect(wrapper.emitted("update:modelValue")?.[0]).toEqual([content]);
+  });
+
+  it("allows browser-direct URL loading", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("spec"));
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(OpenAPISpecInput, { props: { useRequestManager: false } });
+    await wrapper.get('[data-testid="spec-url"]').setValue("https://example.com/spec.json");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(fetchMock).toHaveBeenCalledWith("https://example.com/spec.json", { method: "GET" });
+    expect(wrapper.emitted("parse")?.[0]).toEqual(["spec"]);
+  });
+
+  it.each([404, 500])("keeps existing text when URL loading returns HTTP %s", async (status) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("failure", { status })));
+    const wrapper = mount(OpenAPISpecInput, { props: { modelValue: "existing", useRequestManager: false } });
+    await wrapper.get('[data-testid="spec-url"]').setValue("https://example.com/spec.json");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(wrapper.emitted("parse")).toBeUndefined();
+    expect(wrapper.emitted("update:modelValue")).toBeUndefined();
+    expect(wrapper.get('[data-testid="spec-error"]').text()).toContain(`HTTP ${status}`);
+  });
+
+  it("rejects non-HTTP URLs without fetching", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const wrapper = mount(OpenAPISpecInput, { props: { useRequestManager: false } });
+    await wrapper.get('[data-testid="spec-url"]').setValue("file:///tmp/spec.json");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="spec-error"]').text()).toContain("HTTP or HTTPS");
+  });
   it("emits v-model updates when text is pasted", async () => {
     const wrapper = mount(OpenAPISpecInput, { props: { modelValue: "" } });
     await wrapper.get('[data-testid="spec-textarea"]').setValue('{"openapi":"3.0.0"}');
