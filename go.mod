@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.10
 	github.com/aws/aws-sdk-go-v2/service/eks v1.106.0
 	github.com/aws/aws-sdk-go-v2/service/sts v1.56.0
-	github.com/aws/smithy-go v1.29.0
+	github.com/aws/smithy-go v1.31.2
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/gorilla/mux v1.8.1
 	github.com/gorilla/schema v1.4.1
